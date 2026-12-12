@@ -1,0 +1,6 @@
+{
+  "name": "Techno Pharmacy Operator",
+  "description": "Mobile-friendly pharmacy staff portal for managing products, verifying prescriptions, packing live customer orders, and controlling staff access.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

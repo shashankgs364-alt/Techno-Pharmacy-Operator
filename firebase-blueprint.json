@@ -1,0 +1,158 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "A pharmacy product in the shared Techno Pharmacy catalog.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "nameLower": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "brand": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "composition": { "type": "string", "maxLength": 500 },
+        "genericName": { "type": "string", "maxLength": 200 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Medicines",
+            "Baby Care",
+            "Personal Care",
+            "Women Care",
+            "Health & Nutrition",
+            "OTC",
+            "Vitamins & Supplements",
+            "Diabetic Care",
+            "Household",
+            "Ayurvedic",
+            "Devices",
+            "Combo Packs"
+          ]
+        },
+        "description": { "type": "string", "maxLength": 2000 },
+        "dosage": { "type": "string", "maxLength": 200 },
+        "manufacturer": { "type": "string", "maxLength": 160 },
+        "price": { "type": "number" },
+        "mrp": { "type": "number" },
+        "stock": { "type": "integer" },
+        "requiresPrescription": { "type": "boolean" },
+        "imageUrl": { "type": "string", "maxLength": 200000 },
+        "active": { "type": "boolean" },
+        "isSample": { "type": "boolean" },
+        "searchTokens": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "sku", "name", "nameLower", "brand", "composition", "genericName",
+        "category", "description", "dosage", "manufacturer", "price", "mrp",
+        "stock", "requiresPrescription", "imageUrl", "active", "isSample",
+        "searchTokens", "createdAt", "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer pharmacy order shared across Customer, Operator, and Rider apps.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "items": { "type": "array" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Order Placed",
+            "Prescription Verified",
+            "Packed",
+            "Out for Delivery",
+            "Delivered",
+            "Cancelled"
+          ]
+        },
+        "prescriptionStatus": {
+          "type": "string",
+          "enum": ["not_required", "pending", "approved", "rejected"]
+        },
+        "riderId": { "type": "string", "maxLength": 254 },
+        "riderName": { "type": "string", "maxLength": 120 },
+        "riderPhone": { "type": "string", "maxLength": 24 },
+        "assignedAt": { "type": "string", "format": "date-time" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "cashCollected": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["items", "status"]
+    },
+    "Rider": {
+      "title": "Rider",
+      "description": "Delivery rider managed by the owner admin for order assignment and the Techno Pharmacy Rider app.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "vehicleNumber": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "active", "createdAt", "updatedAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Customer profile stored in the shared users collection.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "name": { "type": "string" }
+      },
+      "required": ["uid"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Authorized pharmacy staff email managed by the owner admin.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "name": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["staff", "admin"] },
+        "active": { "type": "boolean" },
+        "addedBy": { "type": "string", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "active", "addedBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Shared Techno Pharmacy product catalog."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Shared customer orders across Customer, Operator, and Rider apps."
+    },
+    "/riders/{riderEmail}": {
+      "schema": { "$ref": "#/entities/Rider" },
+      "description": "Approved riders allowlist used by Techno Pharmacy Rider app."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Shared customer user profiles."
+    },
+    "/staff/{staffEmail}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Authorized pharmacy staff allowlist managed by owner admin."
+    }
+  }
+}

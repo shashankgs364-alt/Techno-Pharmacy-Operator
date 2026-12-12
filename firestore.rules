@@ -1,0 +1,624 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny all paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core identity & validation primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string
+        && id.size() >= 3
+        && id.size() <= 254
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isValidRiderDocId(id) {
+      return isValidId(id) || isValidEmailId(id);
+    }
+
+    function isOwnerAdmin() {
+      return isEmailVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'shashankgs364@gmail.com';
+    }
+
+    function isActiveStaff() {
+      return isEmailVerified()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/staff/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data.active == true;
+    }
+
+    function isOperator() {
+      return isOwnerAdmin() || isActiveStaff();
+    }
+
+    function isActiveRider() {
+      return isEmailVerified()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/riders/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/riders/$(request.auth.token.email.lower())).data.active == true;
+    }
+
+    function isRiderIdentity(val) {
+      return isActiveRider() && val is string && (
+        val == request.auth.uid ||
+        (request.auth.token.email is string && val.lower() == request.auth.token.email.lower())
+      );
+    }
+
+    function isAssignedRider(data) {
+      return ('riderId' in data) && isRiderIdentity(data.riderId);
+    }
+
+    function isValidCategory(category) {
+      return category in [
+        'Medicines',
+        'Baby Care',
+        'Personal Care',
+        'Women Care',
+        'Health & Nutrition',
+        'OTC',
+        'Vitamins & Supplements',
+        'Diabetic Care',
+        'Household',
+        'Ayurvedic',
+        'Devices',
+        'Combo Packs'
+      ];
+    }
+
+    function isValidProductCore(data, productId) {
+      return data.keys().hasAll([
+          'id',
+          'sku',
+          'name',
+          'nameLower',
+          'brand',
+          'composition',
+          'genericName',
+          'category',
+          'description',
+          'dosage',
+          'manufacturer',
+          'price',
+          'mrp',
+          'stock',
+          'requiresPrescription',
+          'imageUrl',
+          'active',
+          'isSample',
+          'searchTokens',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == productId
+        && data.sku is string && data.sku.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 160
+        && data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 120
+        && data.composition is string && data.composition.size() <= 500
+        && data.genericName is string && data.genericName.size() <= 200
+        && data.category is string && isValidCategory(data.category)
+        && data.description is string && data.description.size() <= 2000
+        && data.dosage is string && data.dosage.size() <= 200
+        && data.manufacturer is string && data.manufacturer.size() <= 160
+        && (data.price is int || data.price is float) && data.price >= 0 && data.price <= 1000000
+        && (data.mrp is int || data.mrp is float) && data.mrp >= 0 && data.mrp <= 1000000
+        && data.stock is int && data.stock >= 0 && data.stock <= 1000000
+        && data.requiresPrescription is bool
+        && data.imageUrl is string && data.imageUrl.size() <= 200000
+        && data.active is bool
+        && data.isSample is bool
+        && data.searchTokens is list && data.searchTokens.size() <= 50
+        && (data.searchTokens.size() == 0 || data.searchTokens[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data, productId) {
+      return isValidProductCore(data, productId)
+        && data.keys().hasOnly([
+          'id',
+          'sku',
+          'name',
+          'nameLower',
+          'brand',
+          'composition',
+          'genericName',
+          'category',
+          'description',
+          'dosage',
+          'manufacturer',
+          'price',
+          'mrp',
+          'stock',
+          'requiresPrescription',
+          'imageUrl',
+          'active',
+          'isSample',
+          'searchTokens',
+          'createdAt',
+          'updatedAt'
+        ]);
+    }
+
+    function isOrderOwner(data) {
+      return isSignedIn() && (
+        (('userId' in data) && data.userId == request.auth.uid) ||
+        (('customerId' in data) && data.customerId == request.auth.uid) ||
+        (('uid' in data) && data.uid == request.auth.uid)
+      );
+    }
+
+    function isValidCustomerOrderCreate(data) {
+      return data.items is list
+        && data.items.size() >= 1
+        && data.items.size() <= 100
+        && data.items[0] is map
+        && data.status is string
+        && data.status in ['Order Placed', 'pending', 'placed']
+        && (!('prescriptionReviewedBy' in data) || data.prescriptionReviewedBy == null)
+        && (!('packedBy' in data) || data.packedBy == null)
+        && (!('riderId' in data) || data.riderId == null)
+        && (!('deliveredAt' in data) || data.deliveredAt == null);
+    }
+
+    function isValidOperatorOrderUpdate(data) {
+      return !incoming().diff(existing()).affectedKeys().hasAny([
+          'userId',
+          'customerId',
+          'uid',
+          'createdAt',
+          'items',
+          'totalAmount',
+          'total'
+        ])
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['status'])
+          || (data.status is string && data.status.size() >= 1 && data.status.size() <= 40))
+        && data.updatedAt == request.time
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['prescriptionStatus'])
+          || data.prescriptionStatus in ['not_required', 'pending', 'approved', 'rejected'])
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['prescriptionRejectionReason'])
+          || (data.prescriptionRejectionReason is string && data.prescriptionRejectionReason.size() <= 500))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['prescriptionReviewedBy'])
+          || (data.prescriptionReviewedBy is string && data.prescriptionReviewedBy.size() <= 254))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['prescriptionReviewedAt'])
+          || data.prescriptionReviewedAt is timestamp)
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['packedBy'])
+          || (data.packedBy is string && data.packedBy.size() <= 254))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['packedAt'])
+          || data.packedAt is timestamp)
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['riderId'])
+          || (data.riderId is string && data.riderId.size() <= 254))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['riderName'])
+          || (data.riderName is string && data.riderName.size() <= 120))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['riderPhone'])
+          || (data.riderPhone is string && data.riderPhone.size() <= 24))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['assignedAt'])
+          || data.assignedAt is timestamp);
+    }
+
+    function isValidRiderAcceptOrder() {
+      return ('status' in existing())
+        && existing().status in ['Packed', 'packed']
+        && (!('riderId' in existing()) || existing().riderId == null || existing().riderId == '')
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'riderId',
+          'riderName',
+          'riderPhone',
+          'status',
+          'updatedAt',
+          'acceptedAt',
+          'assignedAt'
+        ])
+        && isRiderIdentity(incoming().riderId)
+        && incoming().riderName is string
+        && incoming().riderName.size() >= 1
+        && incoming().riderName.size() <= 120
+        && incoming().riderPhone is string
+        && incoming().riderPhone.size() <= 24
+        && incoming().status in ['Packed', 'Out for Delivery', 'packed', 'out_for_delivery']
+        && incoming().updatedAt is timestamp;
+    }
+
+    function isValidRiderAssignedUpdate() {
+      return isAssignedRider(existing())
+        && ('status' in existing())
+        && existing().status in ['Packed', 'Out for Delivery', 'packed', 'out_for_delivery']
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'riderName',
+          'riderPhone',
+          'deliveredAt',
+          'cashCollected',
+          'updatedAt'
+        ])
+        && incoming().status in ['Out for Delivery', 'Delivered', 'out_for_delivery', 'delivered']
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['riderName'])
+          || (incoming().riderName is string && incoming().riderName.size() <= 120))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['riderPhone'])
+          || (incoming().riderPhone is string && incoming().riderPhone.size() <= 24))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['deliveredAt'])
+          || incoming().deliveredAt is timestamp
+          || incoming().deliveredAt == null)
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['cashCollected'])
+          || incoming().cashCollected is bool
+          || ((incoming().cashCollected is int || incoming().cashCollected is float) && incoming().cashCollected >= 0))
+        && incoming().updatedAt is timestamp;
+    }
+
+    function isValidRider(data) {
+      return data.keys().hasAll([
+          'email',
+          'name',
+          'phone',
+          'vehicleNumber',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email',
+          'name',
+          'phone',
+          'vehicleNumber',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.email is string
+        && data.email.size() <= 254
+        && (data.email == '' || isValidEmailId(data.email))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 24
+        && data.vehicleNumber is string && data.vehicleNumber.size() <= 40
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaff(data, staffEmail) {
+      return data.keys().hasAll([
+          'email',
+          'role',
+          'active',
+          'addedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email',
+          'name',
+          'role',
+          'active',
+          'addedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidEmailId(data.email)
+        && data.email == staffEmail
+        && (!('name' in data) || (data.name is string && data.name.size() <= 100))
+        && data.role in ['staff', 'admin']
+        && data.active is bool
+        && data.addedBy is string && data.addedBy.size() >= 3 && data.addedBy.size() <= 254
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 1. Products Collection (Customers read catalog; Operators create, edit, delete)
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (isOperator() || existing().name is string);
+      allow list: if isOperator() || resource.data.name is string;
+
+      allow create: if isOperator()
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOperator()
+        && isValidId(productId)
+        && isValidProductCore(incoming(), productId)
+        && (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'id',
+          'sku',
+          'name',
+          'nameLower',
+          'brand',
+          'composition',
+          'genericName',
+          'category',
+          'description',
+          'dosage',
+          'manufacturer',
+          'price',
+          'mrp',
+          'stock',
+          'requiresPrescription',
+          'imageUrl',
+          'active',
+          'isSample',
+          'searchTokens',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOperator() && isValidId(productId);
+    }
+
+    // 2. Orders Collection
+    // - Operators read all, review Rx, Move to Pack, and assign riders
+    // - Active Riders read Packed/assigned orders, accept Packed orders, and mark Out for Delivery / Delivered
+    // - Customers read and cancel their own orders before packing
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isOperator() ||
+        isOrderOwner(existing()) ||
+        isAssignedRider(existing()) ||
+        (isActiveRider() && existing().status in ['Packed', 'packed'])
+      );
+
+      allow list: if isOperator() || (
+        isSignedIn() && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.customerId == request.auth.uid ||
+          resource.data.uid == request.auth.uid
+        )
+      ) || (
+        isActiveRider() && (
+          resource.data.status in ['Packed', 'packed'] ||
+          resource.data.riderId == request.auth.uid ||
+          (request.auth.token.email is string && (
+            resource.data.riderId == request.auth.token.email.lower() ||
+            resource.data.riderId == request.auth.token.email
+          ))
+        )
+      );
+
+      allow create: if isValidId(orderId)
+        && isSignedIn()
+        && isValidCustomerOrderCreate(incoming())
+        && (isOrderOwner(incoming()) || isOperator());
+
+      allow update: if isValidId(orderId) && (
+        (
+          isOperator()
+          && isValidOperatorOrderUpdate(incoming())
+          && (
+            isOwnerAdmin() || (
+              (!('status' in existing()) || !(existing().status in ['Delivered', 'delivered', 'Cancelled', 'cancelled'])) && (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'prescriptionStatus',
+                  'prescriptionRejectionReason',
+                  'prescriptionReviewedBy',
+                  'prescriptionReviewedAt',
+                  'status',
+                  'updatedAt'
+                ]) ||
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status',
+                  'packedBy',
+                  'packedAt',
+                  'updatedAt'
+                ]) ||
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'riderId',
+                  'riderName',
+                  'riderPhone',
+                  'assignedAt',
+                  'updatedAt'
+                ])
+              )
+            )
+          )
+        ) || (
+          isActiveRider() && (isValidRiderAcceptOrder() || isValidRiderAssignedUpdate())
+        ) || (
+          isOrderOwner(existing())
+          && ('status' in existing())
+          && existing().status in ['Order Placed', 'Prescription Verified', 'pending', 'placed', 'confirmed']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && incoming().status in ['Cancelled', 'cancelled']
+        )
+      );
+
+      allow delete: if isValidId(orderId) && isOwnerAdmin();
+    }
+
+    // 3. Riders Collection (Owner Admin manages; Operators read all; Riders read self by verified email)
+    match /riders/{riderId} {
+      allow get: if isValidRiderDocId(riderId) && (
+        isOperator() ||
+        (isEmailVerified() && request.auth.token.email is string && (
+          riderId == request.auth.token.email.lower() ||
+          existing().email == request.auth.token.email.lower()
+        ))
+      );
+
+      allow list: if isOperator() || (
+        isEmailVerified() &&
+        request.auth.token.email is string &&
+        resource.data.email == request.auth.token.email.lower()
+      );
+
+      allow create: if isOwnerAdmin()
+        && isValidRiderDocId(riderId)
+        && isValidRider(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwnerAdmin()
+        && isValidRiderDocId(riderId)
+        && isValidRider(incoming())
+        && (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email',
+          'name',
+          'phone',
+          'vehicleNumber',
+          'active',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwnerAdmin() && isValidRiderDocId(riderId);
+    }
+
+    // 4. Users Collection & Customer Subcollections (cart, addresses, etc.)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isOperator());
+      allow list: if isOperator() || (isSignedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(userId)
+        && isSignedIn()
+        && request.auth.uid == userId
+        && !('isAdmin' in incoming())
+        && (!('role' in incoming()) || incoming().role == 'customer');
+
+      allow update: if isValidId(userId) && isSignedIn() && (
+        (
+          request.auth.uid == userId
+          && (!('isAdmin' in incoming()) || incoming().isAdmin == existing().get('isAdmin', false))
+          && (!('role' in incoming()) || incoming().role == existing().get('role', 'customer'))
+        ) || isOwnerAdmin()
+      );
+
+      allow delete: if isValidId(userId) && isOwnerAdmin();
+
+      match /{subcollection}/{docId} {
+        allow get, list, create, update, delete: if isValidId(userId) && isSignedIn() && request.auth.uid == userId;
+      }
+    }
+
+    // 5. Top-level Cart Collections (if customer app stores cart in /cart or /carts)
+    match /cart/{cartId} {
+      allow get: if isValidId(cartId) && isSignedIn() && (cartId == request.auth.uid || existing().get('userId', '') == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(cartId) && isSignedIn() && (cartId == request.auth.uid || incoming().get('userId', '') == request.auth.uid);
+      allow update: if isValidId(cartId) && isSignedIn() && (cartId == request.auth.uid || existing().get('userId', '') == request.auth.uid);
+      allow delete: if isValidId(cartId) && isSignedIn() && (cartId == request.auth.uid || existing().get('userId', '') == request.auth.uid);
+
+      match /{subcollection}/{docId} {
+        allow get, list, create, update, delete: if isValidId(cartId) && isSignedIn() && cartId == request.auth.uid;
+      }
+    }
+
+    match /carts/{cartId} {
+      allow get: if isValidId(cartId) && isSignedIn() && (cartId == request.auth.uid || existing().get('userId', '') == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(cartId) && isSignedIn() && (cartId == request.auth.uid || incoming().get('userId', '') == request.auth.uid);
+      allow update: if isValidId(cartId) && isSignedIn() && (cartId == request.auth.uid || existing().get('userId', '') == request.auth.uid);
+      allow delete: if isValidId(cartId) && isSignedIn() && (cartId == request.auth.uid || existing().get('userId', '') == request.auth.uid);
+
+      match /{subcollection}/{docId} {
+        allow get, list, create, update, delete: if isValidId(cartId) && isSignedIn() && cartId == request.auth.uid;
+      }
+    }
+
+    // 6. Storefront / Home Screen Collections (Customer Home screen reads; Admin writes)
+    match /home/{docId} {
+      allow get: if isValidId(docId) && existing().keys().size() >= 0;
+      allow list: if resource.data.keys().size() >= 0;
+      allow create, update, delete: if isOwnerAdmin() && isValidId(docId);
+    }
+
+    match /Home/{docId} {
+      allow get: if isValidId(docId) && existing().keys().size() >= 0;
+      allow list: if resource.data.keys().size() >= 0;
+      allow create, update, delete: if isOwnerAdmin() && isValidId(docId);
+    }
+
+    match /homeSections/{docId} {
+      allow get: if isValidId(docId) && existing().keys().size() >= 0;
+      allow list: if resource.data.keys().size() >= 0;
+      allow create, update, delete: if isOwnerAdmin() && isValidId(docId);
+    }
+
+    match /banners/{docId} {
+      allow get: if isValidId(docId) && existing().keys().size() >= 0;
+      allow list: if resource.data.keys().size() >= 0;
+      allow create, update, delete: if isOwnerAdmin() && isValidId(docId);
+    }
+
+    match /categories/{docId} {
+      allow get: if isValidId(docId) && existing().keys().size() >= 0;
+      allow list: if resource.data.keys().size() >= 0;
+      allow create, update, delete: if isOwnerAdmin() && isValidId(docId);
+    }
+
+    match /offers/{docId} {
+      allow get: if isValidId(docId) && existing().keys().size() >= 0;
+      allow list: if resource.data.keys().size() >= 0;
+      allow create, update, delete: if isOwnerAdmin() && isValidId(docId);
+    }
+
+    match /storeConfig/{docId} {
+      allow get: if isValidId(docId) && existing().keys().size() >= 0;
+      allow list: if resource.data.keys().size() >= 0;
+      allow create, update, delete: if isOwnerAdmin() && isValidId(docId);
+    }
+
+    match /settings/{docId} {
+      allow get: if isValidId(docId) && existing().keys().size() >= 0;
+      allow list: if resource.data.keys().size() >= 0;
+      allow create, update, delete: if isOwnerAdmin() && isValidId(docId);
+    }
+
+    // 7. Staff Collection (Admin-only management; self-get allowed for verification)
+    match /staff/{staffEmail} {
+      allow get: if isValidEmailId(staffEmail) && isEmailVerified() && (
+        isOwnerAdmin() || staffEmail == request.auth.token.email.lower()
+      );
+
+      allow list: if isOwnerAdmin();
+
+      allow create: if isOwnerAdmin()
+        && isValidEmailId(staffEmail)
+        && isValidStaff(incoming(), staffEmail)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwnerAdmin()
+        && isValidEmailId(staffEmail)
+        && isValidStaff(incoming(), staffEmail)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'role',
+          'active',
+          'addedBy',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwnerAdmin() && isValidEmailId(staffEmail);
+    }
+  }
+}

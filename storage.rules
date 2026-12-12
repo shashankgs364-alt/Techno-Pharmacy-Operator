@@ -1,0 +1,26 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isEmailVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    // Product photos uploaded by pharmacy operators
+    match /products/{productId}/{fileName} {
+      allow read: if true;
+      allow write: if isEmailVerified()
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Customer prescription photos
+    match /prescriptions/{userId}/{allPaths=**} {
+      allow read: if isEmailVerified();
+      allow write: if isEmailVerified()
+        && request.auth.uid == userId
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+  }
+}
