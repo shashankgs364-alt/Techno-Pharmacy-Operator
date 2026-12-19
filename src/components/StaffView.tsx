@@ -12,11 +12,13 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -115,26 +117,43 @@ export function StaffView() {
 
     setAdding(true);
     const path = `staff/${normalizedEmail}`;
+    let currentOp: OperationType = OperationType.GET;
     try {
-      const payload: Record<string, unknown> = {
-        email: normalizedEmail,
-        role: 'staff',
-        active: true,
-        addedBy: currentUserEmail,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (trimmedName) {
-        payload.name = trimmedName;
+      const staffRef = doc(db, 'staff', normalizedEmail);
+      const existingSnap = await getDoc(staffRef);
+      if (existingSnap.exists()) {
+        currentOp = OperationType.UPDATE;
+        const updatePayload: Record<string, unknown> = {
+          role: 'staff',
+          active: true,
+          addedBy: currentUserEmail || OWNER_ADMIN_EMAIL,
+          updatedAt: serverTimestamp(),
+        };
+        if (trimmedName) {
+          updatePayload.name = trimmedName;
+        }
+        await updateDoc(staffRef, updatePayload);
+      } else {
+        currentOp = OperationType.CREATE;
+        const payload: Record<string, unknown> = {
+          email: normalizedEmail,
+          role: 'staff',
+          active: true,
+          addedBy: currentUserEmail || OWNER_ADMIN_EMAIL,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (trimmedName) {
+          payload.name = trimmedName;
+        }
+        await setDoc(staffRef, payload);
       }
-
-      await setDoc(doc(db, 'staff', normalizedEmail), payload);
       setNewEmail('');
       setNewName('');
       await fetchStaff();
     } catch (error) {
       try {
-        handleFirestoreError(error, OperationType.WRITE, path);
+        handleFirestoreError(error, currentOp, path);
       } catch (wrapped) {
         setActionError(formatErrorForUser(wrapped));
       }

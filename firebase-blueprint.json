@@ -74,7 +74,7 @@
         },
         "riderId": { "type": "string", "maxLength": 254 },
         "riderName": { "type": "string", "maxLength": 120 },
-        "riderPhone": { "type": "string", "maxLength": 24 },
+        "riderPhone": { "type": "string", "maxLength": 40 },
         "assignedAt": { "type": "string", "format": "date-time" },
         "deliveredAt": { "type": "string", "format": "date-time" },
         "cashCollected": { "type": "number" },
@@ -92,7 +92,7 @@
           "maxLength": 254
         },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "phone": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 40 },
         "vehicleNumber": { "type": "string", "maxLength": 40 },
         "active": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },

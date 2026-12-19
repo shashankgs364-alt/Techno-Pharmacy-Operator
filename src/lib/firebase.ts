@@ -2,11 +2,11 @@ import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
   doc,
+  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
 } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
@@ -15,7 +15,7 @@ function createFirestoreInstance() {
   try {
     return initializeFirestore(
       app,
-      { experimentalForceLongPolling: true },
+      { experimentalAutoDetectLongPolling: true },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
@@ -25,7 +25,6 @@ function createFirestoreInstance() {
 
 export const db = createFirestoreInstance();
 export const auth = getAuth(app);
-export const storage = getStorage(app);
 
 export const FIREBASE_META = {
   projectId: firebaseConfig.projectId,
@@ -136,7 +135,7 @@ function humanizeFirebaseError(
     return `Unable to reach Firebase${codeSuffix}: ${message}`;
   }
   if (lower.includes('missing or insufficient permissions') || lower.includes('permission-denied') || lower.includes('permission_denied')) {
-    return `Firestore permission error${targetLabel}${codeSuffix}: ${message}`;
+    return `Firestore permission error${targetLabel}${codeSuffix}: ${message}. Make sure the latest firestore.rules are published on database ${FIREBASE_META.firestoreDatabaseId} (and not overwritten by the Customer/Rider app).`;
   }
   if (lower.includes('quota exceeded')) {
     return `Firestore daily quota exceeded${codeSuffix}: ${message}`;
@@ -165,13 +164,22 @@ function humanizeFirebaseError(
   return `${code ? `${code}: ` : ''}${message || 'An unexpected error occurred.'}`;
 }
 
+let inFlightConnectionTest: Promise<{ ok: boolean; error?: string }> | null = null;
+
 async function probeServerOnce(): Promise<{ ok: boolean; offlineError?: string }> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return { ok: true };
   } catch (error) {
+    const code = extractFirebaseCode(error) || '';
     const msg = error instanceof Error ? error.message : String(error);
-    if (msg.toLowerCase().includes('the client is offline') || msg.toLowerCase().includes('network')) {
+    const lower = msg.toLowerCase();
+    if (
+      code === 'unavailable' ||
+      lower.includes('the client is offline') ||
+      lower.includes('could not reach cloud firestore') ||
+      lower.includes('network')
+    ) {
       return { ok: false, offlineError: msg };
     }
     // Permission denied from server confirms live Firestore connectivity
@@ -179,18 +187,55 @@ async function probeServerOnce(): Promise<{ ok: boolean; offlineError?: string }
   }
 }
 
-export async function testConnection(): Promise<{ ok: boolean; error?: string }> {
+async function runConnectionCheck(): Promise<{ ok: boolean; error?: string }> {
+  if (
+    !firebaseConfig.projectId ||
+    !firebaseConfig.apiKey ||
+    !firebaseConfig.firestoreDatabaseId
+  ) {
+    console.error('Please check your Firebase configuration.');
+    return {
+      ok: false,
+      error: 'Firebase configuration is incomplete (missing projectId, apiKey, or firestoreDatabaseId).',
+    };
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      ok: false,
+      error: 'Your device is currently offline. Reconnect to the internet and tap Retry.',
+    };
+  }
+
   const first = await probeServerOnce();
   if (first.ok) return { ok: true };
 
-  // Retry once after brief delay in case initial transport handshake was still warming up
+  // Re-enable network and retry once in case initial transport handshake stalled
+  try {
+    await enableNetwork(db);
+  } catch {
+    // Ignore enableNetwork errors and proceed with retry probe
+  }
   await new Promise((resolve) => setTimeout(resolve, 1500));
   const second = await probeServerOnce();
   if (second.ok) return { ok: true };
 
-  console.error('Please check your Firebase configuration.');
+  if (
+    (second.offlineError || first.offlineError || '').toLowerCase().includes('the client is offline')
+  ) {
+    console.error('Please check your Firebase configuration.');
+  }
   return {
     ok: false,
-    error: `Firestore client is offline (${second.offlineError || first.offlineError || 'backend did not respond'}). Please check your internet connection and tap Retry.`,
+    error: `Firestore backend unreachable (${second.offlineError || first.offlineError || 'timeout'}). Check your connection and tap Retry.`,
   };
+}
+
+export function testConnection(): Promise<{ ok: boolean; error?: string }> {
+  if (!inFlightConnectionTest) {
+    inFlightConnectionTest = runConnectionCheck().finally(() => {
+      inFlightConnectionTest = null;
+    });
+  }
+  return inFlightConnectionTest;
 }

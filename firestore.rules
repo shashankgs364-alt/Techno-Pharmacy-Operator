@@ -214,11 +214,14 @@ service cloud.firestore {
         && (!incoming().diff(existing()).affectedKeys().hasAny(['packedAt'])
           || data.packedAt is timestamp)
         && (!incoming().diff(existing()).affectedKeys().hasAny(['riderId'])
+          || data.riderId == null
           || (data.riderId is string && data.riderId.size() <= 254))
         && (!incoming().diff(existing()).affectedKeys().hasAny(['riderName'])
+          || data.riderName == null
           || (data.riderName is string && data.riderName.size() <= 120))
         && (!incoming().diff(existing()).affectedKeys().hasAny(['riderPhone'])
-          || (data.riderPhone is string && data.riderPhone.size() <= 24))
+          || data.riderPhone == null
+          || (data.riderPhone is string && data.riderPhone.size() <= 40))
         && (!incoming().diff(existing()).affectedKeys().hasAny(['assignedAt'])
           || data.assignedAt is timestamp);
     }
@@ -241,7 +244,7 @@ service cloud.firestore {
         && incoming().riderName.size() >= 1
         && incoming().riderName.size() <= 120
         && incoming().riderPhone is string
-        && incoming().riderPhone.size() <= 24
+        && incoming().riderPhone.size() <= 40
         && incoming().status in ['Packed', 'Out for Delivery', 'packed', 'out_for_delivery']
         && incoming().updatedAt is timestamp;
     }
@@ -262,7 +265,7 @@ service cloud.firestore {
         && (!incoming().diff(existing()).affectedKeys().hasAny(['riderName'])
           || (incoming().riderName is string && incoming().riderName.size() <= 120))
         && (!incoming().diff(existing()).affectedKeys().hasAny(['riderPhone'])
-          || (incoming().riderPhone is string && incoming().riderPhone.size() <= 24))
+          || (incoming().riderPhone is string && incoming().riderPhone.size() <= 40))
         && (!incoming().diff(existing()).affectedKeys().hasAny(['deliveredAt'])
           || incoming().deliveredAt is timestamp
           || incoming().deliveredAt == null)
@@ -295,11 +298,33 @@ service cloud.firestore {
         && data.email.size() <= 254
         && (data.email == '' || isValidEmailId(data.email))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
-        && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 24
+        && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 40
         && data.vehicleNumber is string && data.vehicleNumber.size() <= 40
         && data.active is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidRiderUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+          'email',
+          'name',
+          'phone',
+          'vehicleNumber',
+          'active',
+          'updatedAt'
+        ])
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['email'])
+          || (incoming().email is string && incoming().email.size() <= 254 && (incoming().email == '' || isValidEmailId(incoming().email))))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['name'])
+          || (incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 120))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['phone'])
+          || (incoming().phone is string && incoming().phone.size() >= 3 && incoming().phone.size() <= 40))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['vehicleNumber'])
+          || (incoming().vehicleNumber is string && incoming().vehicleNumber.size() <= 40))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['active'])
+          || incoming().active is bool)
+        && incoming().updatedAt == request.time;
     }
 
     function isValidStaff(data, staffEmail) {
@@ -328,6 +353,25 @@ service cloud.firestore {
         && data.addedBy is string && data.addedBy.size() >= 3 && data.addedBy.size() <= 254
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'role',
+          'active',
+          'addedBy',
+          'updatedAt'
+        ])
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['name'])
+          || (incoming().name is string && incoming().name.size() <= 100))
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['role'])
+          || incoming().role in ['staff', 'admin'])
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['active'])
+          || incoming().active is bool)
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['addedBy'])
+          || (incoming().addedBy is string && incoming().addedBy.size() >= 3 && incoming().addedBy.size() <= 254))
+        && incoming().updatedAt == request.time;
     }
 
     // 1. Products Collection (Customers read catalog; Operators create, edit, delete)
@@ -476,17 +520,7 @@ service cloud.firestore {
 
       allow update: if isOwnerAdmin()
         && isValidRiderDocId(riderId)
-        && isValidRider(incoming())
-        && (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt)
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'email',
-          'name',
-          'phone',
-          'vehicleNumber',
-          'active',
-          'updatedAt'
-        ]);
+        && isValidRiderUpdate();
 
       allow delete: if isOwnerAdmin() && isValidRiderDocId(riderId);
     }
@@ -607,16 +641,7 @@ service cloud.firestore {
 
       allow update: if isOwnerAdmin()
         && isValidEmailId(staffEmail)
-        && isValidStaff(incoming(), staffEmail)
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name',
-          'role',
-          'active',
-          'addedBy',
-          'updatedAt'
-        ]);
+        && isValidStaffUpdate();
 
       allow delete: if isOwnerAdmin() && isValidEmailId(staffEmail);
     }

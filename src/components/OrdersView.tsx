@@ -10,17 +10,21 @@ import {
   PackageCheck,
   Phone,
   RefreshCw,
+  Trash2,
   Truck,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
   collection,
+  deleteDoc,
   doc,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -33,8 +37,10 @@ import {
 import {
   CanonicalOrderStatus,
   ORDER_STATUS_STEPS,
+  OWNER_ADMIN_EMAIL,
   Order,
   Rider,
+  VALIDATION_LIMITS,
   formatFirestoreDate,
   formatINR,
   normalizeOrder,
@@ -69,6 +75,16 @@ function statusTextTone(status: CanonicalOrderStatus): string {
   }
 }
 
+function isOldOrCompletedOrder(order: Order): boolean {
+  if (order.canonicalStatus === 'Delivered' || order.canonicalStatus === 'Cancelled') {
+    return true;
+  }
+  const otp = order.raw?.deliveryOtp;
+  const hasDeliveryOtp =
+    otp !== undefined && otp !== null && String(otp).trim().length > 0;
+  return !hasDeliveryOtp;
+}
+
 export function OrdersView() {
   const { email, status: authStatus } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
@@ -77,12 +93,24 @@ export function OrdersView() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [filter, setFilter] = useState<OrderFilter>('all');
   const [listenerKey, setListenerKey] = useState(0);
 
   const [viewingOrder, setViewingOrder] = useState<Order | null>(null);
   const [viewedOrderIds, setViewedOrderIds] = useState<Record<string, boolean>>({});
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+
+  const [deletingOrder, setDeletingOrder] = useState<Order | null>(null);
+  const [deletingSingleBusy, setDeletingSingleBusy] = useState(false);
+  const [confirmClearOldOpen, setConfirmClearOldOpen] = useState(false);
+  const [clearingBulkBusy, setClearingBulkBusy] = useState(false);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToastMessage(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
 
   useEffect(() => {
     if (authStatus !== 'authorized') return;
@@ -181,21 +209,42 @@ export function OrdersView() {
     return orders.filter((o) => o.canonicalStatus === filter);
   }, [orders, filter]);
 
+  const oldOrCompletedOrders = useMemo(
+    () => orders.filter((o) => isOldOrCompletedOrder(o)),
+    [orders]
+  );
+
+  const oldBreakdown = useMemo(() => {
+    let delivered = 0;
+    let cancelled = 0;
+    let withoutOtp = 0;
+    for (const o of oldOrCompletedOrders) {
+      if (o.canonicalStatus === 'Delivered') delivered += 1;
+      else if (o.canonicalStatus === 'Cancelled') cancelled += 1;
+      else withoutOtp += 1;
+    }
+    return { delivered, cancelled, withoutOtp };
+  }, [oldOrCompletedOrders]);
+
   const handleOpenPrescription = (order: Order) => {
     setViewedOrderIds((prev) => ({ ...prev, [order.id]: true }));
     setViewingOrder(order);
   };
+
+  const operatorEmail = email || OWNER_ADMIN_EMAIL;
 
   const handleApprovePrescription = async (order: Order) => {
     setActionError(null);
     setBusyOrderId(order.id);
     const path = `orders/${order.id}`;
     const nextStatus =
-      order.canonicalStatus === 'Order Placed' ? 'Prescription Verified' : order.status;
+      order.canonicalStatus === 'Order Placed'
+        ? 'Prescription Verified'
+        : order.status.trim() || 'Prescription Verified';
     try {
       await updateDoc(doc(db, 'orders', order.id), {
         prescriptionStatus: 'approved',
-        prescriptionReviewedBy: email,
+        prescriptionReviewedBy: operatorEmail,
         prescriptionReviewedAt: serverTimestamp(),
         status: nextStatus,
         updatedAt: serverTimestamp(),
@@ -220,8 +269,8 @@ export function OrdersView() {
     try {
       await updateDoc(doc(db, 'orders', order.id), {
         prescriptionStatus: 'rejected',
-        prescriptionRejectionReason: reason,
-        prescriptionReviewedBy: email,
+        prescriptionRejectionReason: reason.trim().slice(0, VALIDATION_LIMITS.REJECTION_REASON_MAX),
+        prescriptionReviewedBy: operatorEmail,
         prescriptionReviewedAt: serverTimestamp(),
         status: 'Cancelled',
         updatedAt: serverTimestamp(),
@@ -246,7 +295,7 @@ export function OrdersView() {
     try {
       await updateDoc(doc(db, 'orders', order.id), {
         status: 'Packed',
-        packedBy: email,
+        packedBy: operatorEmail,
         packedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -272,9 +321,9 @@ export function OrdersView() {
     const path = `orders/${order.id}`;
     try {
       await updateDoc(doc(db, 'orders', order.id), {
-        riderId: rider.email || rider.id,
-        riderName: rider.name,
-        riderPhone: rider.phone,
+        riderId: (rider.email || rider.id).trim().slice(0, 254),
+        riderName: (rider.name.trim() || 'Rider').slice(0, VALIDATION_LIMITS.RIDER_NAME_MAX),
+        riderPhone: rider.phone.trim().slice(0, VALIDATION_LIMITS.RIDER_PHONE_MAX),
         assignedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -289,10 +338,67 @@ export function OrdersView() {
     }
   };
 
+  const handleConfirmDeleteSingle = async () => {
+    if (!deletingOrder) return;
+    setActionError(null);
+    setDeletingSingleBusy(true);
+    const target = deletingOrder;
+    const path = `orders/${target.id}`;
+    try {
+      await deleteDoc(doc(db, 'orders', target.id));
+      setDeletingOrder(null);
+      setToastMessage(
+        `Deleted order #${target.orderNumber || target.id.slice(0, 8)} permanently.`
+      );
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      } catch (wrapped) {
+        setActionError(formatErrorForUser(wrapped));
+      }
+      setDeletingOrder(null);
+    } finally {
+      setDeletingSingleBusy(false);
+    }
+  };
+
+  const handleConfirmClearOldOrders = async () => {
+    const targets = [...oldOrCompletedOrders];
+    if (targets.length === 0) {
+      setConfirmClearOldOpen(false);
+      return;
+    }
+    setActionError(null);
+    setClearingBulkBusy(true);
+    try {
+      for (let i = 0; i < targets.length; i += 450) {
+        const chunk = targets.slice(i, i + 450);
+        const batch = writeBatch(db);
+        for (const order of chunk) {
+          batch.delete(doc(db, 'orders', order.id));
+        }
+        await batch.commit();
+      }
+      setConfirmClearOldOpen(false);
+      setToastMessage(
+        `Removed ${targets.length} old/completed order${targets.length === 1 ? '' : 's'} permanently.`
+      );
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.DELETE, 'orders (batch delete)');
+      } catch (wrapped) {
+        setActionError(formatErrorForUser(wrapped));
+      }
+      setConfirmClearOldOpen(false);
+    } finally {
+      setClearingBulkBusy(false);
+    }
+  };
+
   return (
     <section className="space-y-4">
       {/* Header */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-slate-900">Live Customer Orders</h2>
           <p className="text-sm text-slate-500 tabular-nums">
@@ -301,15 +407,29 @@ export function OrdersView() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setListenerKey((k) => k + 1)}
-          aria-label="Reconnect live orders"
-          className="min-h-[44px] min-w-[44px] px-3.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-semibold text-sm rounded-xl flex items-center justify-center gap-2 transition-colors"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          <span className="hidden sm:inline">Refresh</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={loading || oldOrCompletedOrders.length === 0 || clearingBulkBusy}
+            onClick={() => setConfirmClearOldOpen(true)}
+            className="min-h-[44px] px-3.5 bg-white hover:bg-red-50 disabled:opacity-50 disabled:hover:bg-white border border-red-200 text-red-700 font-semibold text-xs sm:text-sm rounded-xl flex items-center justify-center gap-2 transition-colors tabular-nums"
+          >
+            <Trash2 className="w-4 h-4 shrink-0" />
+            <span>
+              Clear Old / Completed Orders ({oldOrCompletedOrders.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setListenerKey((k) => k + 1)}
+            aria-label="Reconnect live orders"
+            className="min-h-[44px] min-w-[44px] px-3.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-semibold text-sm rounded-xl flex items-center justify-center gap-2 transition-colors"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+        </div>
       </div>
 
       {/* Live Status Filter Tabs */}
@@ -768,6 +888,16 @@ export function OrdersView() {
                       </span>
                     </div>
                   )}
+
+                  <button
+                    type="button"
+                    disabled={isBusy || deletingSingleBusy || clearingBulkBusy}
+                    onClick={() => setDeletingOrder(order)}
+                    className="w-full min-h-[42px] px-4 py-2 bg-white hover:bg-red-50 disabled:opacity-50 border border-red-200 text-red-700 font-semibold text-xs sm:text-sm rounded-xl flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Delete</span>
+                  </button>
                 </div>
               </article>
             );
@@ -782,6 +912,131 @@ export function OrdersView() {
         onApprove={handleApprovePrescription}
         onReject={handleRejectPrescription}
       />
+
+      {/* Individual Delete Confirmation Modal */}
+      {deletingOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-order-title"
+        >
+          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl p-6 shadow-xl">
+            <h3 id="delete-order-title" className="text-lg font-bold text-slate-900 mb-2">
+              Delete Order Permanently?
+            </h3>
+            <p className="text-sm text-slate-600 leading-relaxed mb-5">
+              Order{' '}
+              <span className="font-mono-num font-semibold text-slate-900">
+                #{deletingOrder.orderNumber || deletingOrder.id.slice(0, 8)}
+              </span>{' '}
+              for <span className="font-semibold text-slate-900">{deletingOrder.customerName}</span>{' '}
+              ({deletingOrder.canonicalStatus}) will be permanently removed from Firestore. This cannot be undone.
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={deletingSingleBusy}
+                onClick={() => setDeletingOrder(null)}
+                className="min-h-[48px] px-4 py-2.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-semibold rounded-xl transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingSingleBusy}
+                onClick={() => void handleConfirmDeleteSingle()}
+                className="min-h-[48px] px-4 py-2.5 bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors"
+              >
+                {deletingSingleBusy ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <span>Delete Order</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Clear Old / Completed Orders Confirmation Modal */}
+      {confirmClearOldOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clear-old-orders-title"
+        >
+          <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl p-6 shadow-xl">
+            <h3 id="clear-old-orders-title" className="text-lg font-bold text-slate-900 mb-2">
+              Remove {oldOrCompletedOrders.length} Old / Completed Order
+              {oldOrCompletedOrders.length === 1 ? '' : 's'}?
+            </h3>
+            <p className="text-sm text-slate-600 leading-relaxed mb-3">
+              This will permanently delete{' '}
+              <span className="font-bold text-slate-900 tabular-nums">
+                {oldOrCompletedOrders.length}
+              </span>{' '}
+              order{oldOrCompletedOrders.length === 1 ? '' : 's'} from Firestore:
+            </p>
+            <ul className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3 mb-5 space-y-1 tabular-nums">
+              <li>Delivered orders: {oldBreakdown.delivered}</li>
+              <li>Cancelled orders: {oldBreakdown.cancelled}</li>
+              <li>Older orders without delivery OTP: {oldBreakdown.withoutOtp}</li>
+            </ul>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={clearingBulkBusy}
+                onClick={() => setConfirmClearOldOpen(false)}
+                className="min-h-[48px] px-4 py-2.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-semibold rounded-xl transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={clearingBulkBusy || oldOrCompletedOrders.length === 0}
+                onClick={() => void handleConfirmClearOldOrders()}
+                className="min-h-[48px] px-4 py-2.5 bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors"
+              >
+                {clearingBulkBusy ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Removing...</span>
+                  </>
+                ) : (
+                  <span>Remove {oldOrCompletedOrders.length} Orders</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Toast */}
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-6 right-4 left-4 sm:left-auto sm:max-w-sm z-50 bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-lg border border-slate-800 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+            <span className="text-sm font-medium">{toastMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            aria-label="Dismiss notification"
+            className="min-h-[32px] min-w-[32px] flex items-center justify-center text-slate-300 hover:text-white rounded-lg shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
     </section>
   );
 }

@@ -211,9 +211,9 @@ export function RidersView() {
     const path = `orders/${order.id}`;
     try {
       await updateDoc(doc(db, 'orders', order.id), {
-        riderId: rider.email || rider.id,
-        riderName: rider.name,
-        riderPhone: rider.phone,
+        riderId: (rider.email || rider.id).trim().slice(0, 254),
+        riderName: (rider.name.trim() || 'Rider').slice(0, VALIDATION_LIMITS.RIDER_NAME_MAX),
+        riderPhone: rider.phone.trim().slice(0, VALIDATION_LIMITS.RIDER_PHONE_MAX),
         assignedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
